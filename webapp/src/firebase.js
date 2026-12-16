@@ -33,10 +33,12 @@ if (__EMU__) {
 const fns = getFunctions(app, 'us-central1');
 export const call = async (name, data) => (await httpsCallable(fns, name)(data)).data;
 
-// Storage only for the Sikasave screenshot: loaded when she gets there.
-export async function uploadScreenshot(path, blob, uploaderUid) {
-  const { getStorage, ref, uploadBytes, getDownloadURL } = await import('firebase/storage');
-  const r = ref(getStorage(app), path);
-  await uploadBytes(r, blob, { contentType: 'image/jpeg', customMetadata: { uploaderUid } });
+// Storage only for the Sikasave screenshot and the voice note: loaded when needed.
+export async function uploadFile(path, blob, contentType, customMetadata) {
+  const { getStorage, ref, uploadBytes, getDownloadURL, connectStorageEmulator } = await import('firebase/storage');
+  const storage = getStorage(app);
+  if (__EMU__ && !storage._emu) { connectStorageEmulator(storage, '127.0.0.1', 9199); storage._emu = true; }
+  const r = ref(storage, path);
+  await uploadBytes(r, blob, { contentType, customMetadata });
   return getDownloadURL(r);
 }

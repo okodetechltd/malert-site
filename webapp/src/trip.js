@@ -3,7 +3,7 @@ import {
   doc, getDoc, getDocs, setDoc, updateDoc, collection, query, where, onSnapshot, runTransaction,
   GeoPoint, Timestamp, serverTimestamp, deleteField,
 } from 'firebase/firestore';
-import { db, call, uploadScreenshot } from './firebase.js';
+import { db, call, uploadFile } from './firebase.js';
 import { h, show, onLeave, toast, errMsg, busy, money, km, beep, icon } from './ui.js';
 import { S, go, routeHome, activeTrip } from './main.js';
 
@@ -43,7 +43,7 @@ export async function requestScreen() {
   const paintWhere = () => {
     if (st.phoneOnly) where_.textContent = 'The rider will call you to ask where you are.';
     else if (st.pos) where_.textContent = `Your location is found (within about ${Math.round(st.pos.acc)} m).`;
-    else if (st.gpsFailed) where_.textContent = 'Could not get your location. Type a landmark below, or let the rider call you.';
+    else if (st.gpsFailed) where_.textContent = 'Could not get your location. Type a landmark below, let the rider call you, or say where you are in a voice note.';
   };
   const nearest = () => {
     let best = null, bestKm = Infinity;
@@ -77,8 +77,23 @@ export async function requestScreen() {
   };
   const paintRide = () => rideBox.replaceChildren(chips([['ANY', 'Any'], ...offered.map((v) => [v, RIDE_LABEL[v]])], st.ride, (v) => { st.ride = v; }));
 
+  const voice = voiceCard(st);
+  const fallback = h('div', { class: 'card fallback', hidden: true });
   const sendBtn = h('button', { class: 'btn danger big', type: 'button' }, 'Send alert');
-  sendBtn.onclick = () => busy(sendBtn, () => send(st, facilities));
+  const trySend = () => busy(sendBtn, () => send(st, facilities, sendBtn, askWhere));
+  sendBtn.onclick = trySend;
+
+  // No location after waiting: the same three ways out as the app.
+  function askWhere() {
+    fallback.hidden = false;
+    fallback.replaceChildren(
+      h('b', {}, 'We could not find your location'),
+      h('div', { class: 'small' }, 'Choose one, and your alert goes straight away:'),
+      h('button', { class: 'btn', type: 'button', onclick: () => { st.phoneOnly = true; paintWhere(); fallback.hidden = true; trySend(); } }, icon('phone', 18), 'Send now, the rider calls me'),
+      voice && h('button', { class: 'btn ghost', type: 'button', onclick: () => { fallback.hidden = true; voice.record(() => trySend()); } }, icon('mic', 18), 'Say where you are, then send'),
+      h('button', { class: 'btn ghost', type: 'button', onclick: () => { fallback.hidden = true; manualBox.hidden = false; manualBox.focus(); } }, 'Type a landmark'));
+    fallback.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
 
   show(h('div', { class: 'page' },
     h('button', { type: 'button', class: 'back', onclick: () => history.back() }, icon('back'), 'Back'),
@@ -91,6 +106,8 @@ export async function requestScreen() {
     h('div', { class: 'card' }, h('b', {}, icon('hospital'), ' Hospital'), hospSel),
     h('div', { class: 'card' }, h('b', {}, icon('bike'), ' Ride'), rideBox),
     h('div', { class: 'card' }, h('b', {}, 'Payment'), payBox),
+    voice && voice.el,
+    fallback,
     sendBtn));
   paintRide(); paintPay(null); paintHospitals();
 
@@ -100,7 +117,7 @@ export async function requestScreen() {
       st.pos = { latitude: p.coords.latitude, longitude: p.coords.longitude, acc: p.coords.accuracy };
       paintWhere(); paintHospitals();
       if (p.coords.accuracy < 50) { navigator.geolocation.clearWatch(watch); watch = null; }
-    }, () => { st.gpsFailed = true; paintWhere(); manualBox.hidden = false; }, { enableHighAccuracy: true, timeout: 20000, maximumAge: 60000 });
+    }, () => { st.gpsFailed = !st.pos; paintWhere(); if (!st.pos) manualBox.hidden = false; }, { enableHighAccuracy: true, timeout: 20000, maximumAge: 60000 });
     onLeave(() => watch != null && navigator.geolocation.clearWatch(watch));
   } else { st.gpsFailed = true; paintWhere(); manualBox.hidden = false; }
 
@@ -121,16 +138,19 @@ export async function requestScreen() {
   changoAllowance().then(paintPay);
 }
 
-async function send(st, facilities) {
+async function send(st, facilities, btn, askWhere) {
   const me = S.me || {};
-  if (!st.phoneOnly && !st.pos && !st.manual) {
-    toast('Tell us where you are: type a landmark, or choose "Rider calls me".', true);
-    return;
+  if (st.stopRecording) await st.stopRecording();
+  // Location not found yet: give the GPS a few more seconds, as the app does.
+  if (!st.phoneOnly && !st.pos && !st.manual && !st.gpsFailed && navigator.geolocation) {
+    btn.textContent = 'Finding your location…';
+    for (let i = 0; i < 16 && !st.pos && !st.gpsFailed; i++) await new Promise((r) => setTimeout(r, 500));
   }
+  if (!st.phoneOnly && !st.pos && !st.manual && !st.voice) { askWhere(); return; }
   const hid = st.hospital === undefined ? (st.hospitalAuto && st.hospitalAuto.id) || null : st.hospital || null;
   const hosp = facilities.find((f) => f.id === hid);
   const ref = doc(collection(db, 'emergencyRequests'));
-  const source = st.phoneOnly ? 'PHONE' : st.pos ? (st.manual ? 'MANUAL' : 'GPS (Live)') : 'MANUAL';
+  const source = st.phoneOnly ? 'PHONE' : st.pos ? (st.manual ? 'MANUAL' : 'GPS (Live)') : st.manual ? 'MANUAL' : 'VOICE';
   const data = {
     womanUid: S.user.uid,
     location: !st.phoneOnly && st.pos ? new GeoPoint(st.pos.latitude, st.pos.longitude) : null,
@@ -167,8 +187,96 @@ async function send(st, facilities) {
   });
   if (ok === null) return;
   if (!ok) toast('Weak signal: your alert will send as soon as there is network.');
+  // The request went first and alone; the voice note follows and is attached.
+  if (st.voice) attachVoice(ref.id, st.voice);
+  if (st.pos && !st.phoneOnly && st.pos.acc > 100) refineLocation(ref.id, st.pos.acc);
   history.replaceState({ view: 'trip', arg: ref.id }, '');
   go('trip', ref.id, false);
+}
+
+// ── Voice note: up to 30 s, small (24 kbps is about 90 KB) ──
+const MIMES = ['audio/mp4;codecs=mp4a.40.2', 'audio/mp4', 'audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus'];
+const EXT = { 'audio/mp4': 'm4a', 'audio/webm': 'webm', 'audio/ogg': 'ogg' };
+
+function voiceCard(st) {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.MediaRecorder) return null;
+  const el = h('div', { class: 'card' });
+  let secs = 0, timer = null, url = null, afterStop = null;
+  const head = () => [h('b', {}, icon('mic'), ' Voice note (optional)'),
+    h('div', { class: 'muted small' }, 'Up to 30 seconds. Tell the rider where you are or how you feel.')];
+  const paint = () => {
+    if (st.stopRecording) {
+      el.replaceChildren(...head(), h('div', { class: 'rec' }, h('span', { class: 'dot' }), `Recording… 0:${String(secs).padStart(2, '0')} / 0:30`),
+        h('button', { class: 'btn danger', type: 'button', onclick: () => st.stopRecording() }, 'Stop'));
+    } else if (st.voice) {
+      el.replaceChildren(...head(), h('audio', { controls: true, src: url, preload: 'metadata' }),
+        h('div', { class: 'chips' },
+          h('button', { class: 'chip', type: 'button', onclick: () => { URL.revokeObjectURL(url); st.voice = null; paint(); } }, 'Delete'),
+          h('button', { class: 'chip', type: 'button', onclick: () => record() }, 'Record again')));
+    } else {
+      el.replaceChildren(...head(), h('button', { class: 'btn ghost', type: 'button', onclick: () => record() }, icon('mic', 18), 'Record a voice note'));
+    }
+  };
+  async function record(then) {
+    if (st.stopRecording) return;
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+    } catch {
+      toast('Allow the microphone to record a voice note.', true);
+      return;
+    }
+    const mime = MIMES.find((m) => MediaRecorder.isTypeSupported(m)) || '';
+    const rec = new MediaRecorder(stream, mime ? { mimeType: mime, audioBitsPerSecond: 24000 } : { audioBitsPerSecond: 24000 });
+    const chunks = [];
+    const waiters = [];
+    afterStop = then || null;
+    rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+    rec.onstop = () => {
+      clearInterval(timer);
+      stream.getTracks().forEach((t) => t.stop());
+      const type = (rec.mimeType || mime || 'audio/webm').split(';')[0];
+      if (url) URL.revokeObjectURL(url);
+      st.voice = chunks.length ? { blob: new Blob(chunks, { type }), type } : null;
+      url = st.voice ? URL.createObjectURL(st.voice.blob) : null;
+      st.stopRecording = null;
+      paint();
+      waiters.forEach((w) => w());
+      if (afterStop) { const f = afterStop; afterStop = null; f(); }
+    };
+    st.stopRecording = () => new Promise((res) => { waiters.push(res); if (rec.state !== 'inactive') rec.stop(); });
+    rec.start(1000);
+    secs = 0;
+    timer = setInterval(() => { secs++; if (secs >= 30) st.stopRecording(); else paint(); }, 1000);
+    paint();
+  }
+  onLeave(() => { afterStop = null; st.stopRecording && st.stopRecording(); });
+  paint();
+  return { el, record };
+}
+
+async function attachVoice(requestId, v) {
+  try {
+    const uid = S.user.uid;
+    const url = await uploadFile(`voice_descriptions/${uid}/voice_${Date.now()}.${EXT[v.type] || 'webm'}`, v.blob, v.type, { userId: uid });
+    await updateDoc(doc(db, 'emergencyRequests', requestId), { voiceDescriptionUrl: url });
+  } catch {
+    toast('Your alert was sent, but the voice note did not upload.', true);
+  }
+}
+
+// Sent with a rough fix (Wi-Fi or mast, not GPS): keep listening for two
+// minutes and send the rider one better position if the GPS gets one.
+function refineLocation(requestId, startAcc) {
+  if (!navigator.geolocation) return;
+  let done = false;
+  const finish = () => { done = true; navigator.geolocation.clearWatch(w); };
+  const w = navigator.geolocation.watchPosition((p) => {
+    if (done || p.coords.accuracy > Math.min(100, startAcc / 2)) return;
+    finish();
+    updateDoc(doc(db, 'emergencyRequests', requestId), { location: new GeoPoint(p.coords.latitude, p.coords.longitude) }).catch(() => {});
+  }, () => {}, { enableHighAccuracy: true, maximumAge: 0 });
+  setTimeout(() => !done && finish(), 120000);
 }
 
 // ── 2. The live trip ──────────────────────────────────────
@@ -367,7 +475,7 @@ export async function payScreen(id) {
       file.onchange = () => file.files[0] && busy(up, async () => {
         try {
           const blob = await shrink(file.files[0]);
-          const url = await uploadScreenshot(`payment_screenshots/${id}_${Date.now()}.jpg`, blob, S.user.uid);
+          const url = await uploadFile(`payment_screenshots/${id}_${Date.now()}.jpg`, blob, 'image/jpeg', { uploaderUid: S.user.uid });
           await updateDoc(doc(db, 'emergencyRequests', id), {
             paymentMethod: 'SIKASAVE', paymentStatus: 'PAYMENT_PENDING', paymentScreenshot: url,
             paymentScreenshotUploadedAt: serverTimestamp(), escalateAt: Timestamp.fromMillis(Date.now() + 30 * 60 * 1000),
