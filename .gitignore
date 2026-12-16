@@ -3,3 +3,6 @@
 public/downloads/*.apk
 .firebase/
 firebase-debug.log
+
+# Web app build tooling
+webapp/node_modules/
