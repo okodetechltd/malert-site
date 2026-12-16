@@ -1,4 +1,4 @@
-const V='malert-922fda30d8',SHELL=["/app/","/app/manifest.webmanifest","/app/icon-96.png","/app/icon-192.png","/app/assets/main-AZ6372G7.js","/app/assets/c-QHT5Q74I.js","/app/assets/c-4HMYIRLB.js"];
+const V='malert-396cbf9451',SHELL=["/app/","/app/manifest.webmanifest","/app/icon-96.png","/app/icon-192.png","/app/assets/main-IWE3SL3T.js","/app/assets/c-26UH3WFC.js","/app/assets/c-XCFBJ7P6.js"];
 self.addEventListener('install',e=>{e.waitUntil(caches.open(V).then(c=>c.addAll(SHELL)).then(()=>self.skipWaiting()))});
 self.addEventListener('activate',e=>{e.waitUntil(caches.keys().then(k=>Promise.all(k.filter(n=>n!==V).map(n=>caches.delete(n)))).then(()=>self.clients.claim()))});
 self.addEventListener('fetch',e=>{const r=e.request,u=new URL(r.url);if(r.method!=='GET'||u.origin!==location.origin||!u.pathname.startsWith('/app/'))return;

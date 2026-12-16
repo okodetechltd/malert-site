@@ -30,6 +30,8 @@ onAuthStateChanged(auth, async (user) => {
   S.user = user;
   S.unsubTrips && S.unsubTrips();
   if (!user) { S.me = null; return phoneScreen(); }
+  // Ask the browser not to clear her sign-in when the phone runs low on space.
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   show(h('div', { class: 'center muted' }, 'Loading…'));
   try {
     const [u, w] = await Promise.all([getDoc(doc(db, 'users', user.uid)), getDoc(doc(db, 'pregnantWomen', user.uid))]);
